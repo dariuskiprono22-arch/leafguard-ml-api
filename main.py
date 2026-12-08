@@ -2,20 +2,17 @@
 import os
 import numpy as np
 import tensorflow as tf
+import gdown
 
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, UploadFile, File, HTTPException
 
-
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 MODEL_PATH = os.path.join(BASE_DIR, "tlb_r1_v0.1.keras")
 
-CLASS_NAMES = [
-    "Healthy",
-    "Other Diseases",
-    "TLB"
-]
+GOOGLE_DRIVE_FILE_ID = "15dRDT5OYgdbu0S9Hz4zmllFXyHmn7iiR"
 
+CLASS_NAMES = ["Healthy", "Other Diseases", "TLB"]
 model = None
 
 
@@ -24,7 +21,16 @@ async def lifespan(app: FastAPI):
     global model
 
     if not os.path.exists(MODEL_PATH):
-        raise RuntimeError(f"Model not found: {MODEL_PATH}")
+        print("Downloading LeafGuard model from Google Drive...")
+
+        gdown.download(
+            id=GOOGLE_DRIVE_FILE_ID,
+            output=MODEL_PATH,
+            quiet=False
+        )
+
+    if not os.path.exists(MODEL_PATH):
+        raise RuntimeError("Model download failed.")
 
     model = tf.keras.models.load_model(
         MODEL_PATH,
@@ -92,14 +98,12 @@ async def predict(file: UploadFile = File(...)):
                 detail="Image must be smaller than 10 MB"
             )
 
-        # Decode image as RGB
         image = tf.io.decode_image(
             image_bytes,
             channels=3,
             expand_animations=False
         )
 
-        # Match the training notebook preprocessing
         image = tf.image.resize(
             image,
             (224, 224),
@@ -113,17 +117,10 @@ async def predict(file: UploadFile = File(...)):
 
         image.set_shape((224, 224, 3))
 
-        # Convert to float32 without dividing by 255
         image = tf.cast(image, tf.float32)
-
-        # Add batch dimension
         image = tf.expand_dims(image, axis=0)
 
-        # Run classification
-        predictions = model.predict(
-            image,
-            verbose=0
-        )[0]
+        predictions = model.predict(image, verbose=0)[0]
 
         predicted_index = int(np.argmax(predictions))
 
