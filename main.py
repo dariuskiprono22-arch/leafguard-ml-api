@@ -1,16 +1,12 @@
 
 import os
-import io
-
 import numpy as np
 import tensorflow as tf
 
-from PIL import Image
-from fastapi import FastAPI, UploadFile, File, HTTPException
 from contextlib import asynccontextmanager
+from fastapi import FastAPI, UploadFile, File, HTTPException
 
 
-# Model configuration
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 MODEL_PATH = os.path.join(BASE_DIR, "tlb_r1_v0.1.keras")
 
@@ -28,14 +24,14 @@ async def lifespan(app: FastAPI):
     global model
 
     if not os.path.exists(MODEL_PATH):
-        raise RuntimeError(f"Model file not found: {MODEL_PATH}")
+        raise RuntimeError(f"Model not found: {MODEL_PATH}")
 
     model = tf.keras.models.load_model(
         MODEL_PATH,
         compile=False
     )
 
-    print("LeafGuard ML model loaded successfully.")
+    print("LeafGuard model loaded successfully.")
 
     yield
 
@@ -44,7 +40,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="LeafGuard ML API",
-    description="Three-class maize leaf disease classification API",
+    description="Maize Turcicum Leaf Blight classification",
     version="1.0.0",
     lifespan=lifespan
 )
@@ -75,6 +71,12 @@ async def predict(file: UploadFile = File(...)):
             detail="Model is not loaded"
         )
 
+    if not file.content_type or not file.content_type.startswith("image/"):
+        raise HTTPException(
+            status_code=400,
+            detail="Please upload an image"
+        )
+
     try:
         image_bytes = await file.read()
 
@@ -90,16 +92,26 @@ async def predict(file: UploadFile = File(...)):
                 detail="Image must be smaller than 10 MB"
             )
 
-        # Decode image and convert to RGB
-        image = Image.open(io.BytesIO(image_bytes))
-        image = image.convert("RGB")
+        # Decode image as RGB
+        image = tf.io.decode_image(
+            image_bytes,
+            channels=3,
+            expand_animations=False
+        )
 
-        # Resize to model input dimensions
+        # Match the training notebook preprocessing
         image = tf.image.resize(
-            np.array(image),
-            [224, 224],
+            image,
+            (224, 224),
             antialias=True
         )
+
+        image = tf.cast(
+            tf.round(tf.clip_by_value(image, 0, 255)),
+            tf.uint8
+        )
+
+        image.set_shape((224, 224, 3))
 
         # Convert to float32 without dividing by 255
         image = tf.cast(image, tf.float32)
@@ -107,20 +119,22 @@ async def predict(file: UploadFile = File(...)):
         # Add batch dimension
         image = tf.expand_dims(image, axis=0)
 
-        # Run model prediction
-        predictions = model.predict(image, verbose=0)[0]
+        # Run classification
+        predictions = model.predict(
+            image,
+            verbose=0
+        )[0]
 
         predicted_index = int(np.argmax(predictions))
-        predicted_class = CLASS_NAMES[predicted_index]
 
         probabilities = {
             CLASS_NAMES[i]: round(float(predictions[i]), 6)
-            for i in range(len(CLASS_NAMES))
+            for i in range(3)
         }
 
         return {
             "status": "success",
-            "predicted_class": predicted_class,
+            "predicted_class": CLASS_NAMES[predicted_index],
             "probabilities": probabilities,
             "tlb_probability": round(
                 float(predictions[2]), 6
