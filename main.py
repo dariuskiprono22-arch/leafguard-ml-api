@@ -1,53 +1,50 @@
 
 import os
+import io
 import numpy as np
-import tensorflow as tf
-import gdown
+
+from PIL import Image
+from ai_edge_litert.interpreter import Interpreter
 
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, UploadFile, File, HTTPException
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-MODEL_PATH = os.path.join(BASE_DIR, "tlb_r1_v0.1.keras")
-
-GOOGLE_DRIVE_FILE_ID = "15dRDT5OYgdbu0S9Hz4zmllFXyHmn7iiR"
+MODEL_PATH = os.path.join(BASE_DIR, "tlb_r1_v0.1_dynamic.tflite")
 
 CLASS_NAMES = ["Healthy", "Other Diseases", "TLB"]
-model = None
+
+interpreter = None
+input_details = None
+output_details = None
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global model
+    global interpreter, input_details, output_details
 
     if not os.path.exists(MODEL_PATH):
-        print("Downloading LeafGuard model from Google Drive...")
+        raise RuntimeError("TFLite model file not found.")
 
-        gdown.download(
-            id=GOOGLE_DRIVE_FILE_ID,
-            output=MODEL_PATH,
-            quiet=False
-        )
+    print("Loading LeafGuard TFLite model...")
 
-    if not os.path.exists(MODEL_PATH):
-        raise RuntimeError("Model download failed.")
+    interpreter = Interpreter(model_path=MODEL_PATH)
+    interpreter.allocate_tensors()
 
-    model = tf.keras.models.load_model(
-        MODEL_PATH,
-        compile=False
-    )
+    input_details = interpreter.get_input_details()
+    output_details = interpreter.get_output_details()
 
-    print("LeafGuard model loaded successfully.")
+    print("LeafGuard TFLite model loaded successfully.")
 
     yield
 
-    model = None
+    interpreter = None
 
 
 app = FastAPI(
     title="LeafGuard ML API",
     description="Maize Turcicum Leaf Blight classification",
-    version="1.0.0",
+    version="2.0.0",
     lifespan=lifespan
 )
 
@@ -64,14 +61,14 @@ def home():
 def health():
     return {
         "status": "healthy",
-        "model_loaded": model is not None
+        "model_loaded": interpreter is not None
     }
 
 
 @app.post("/predict")
 async def predict(file: UploadFile = File(...)):
 
-    if model is None:
+    if interpreter is None:
         raise HTTPException(
             status_code=503,
             detail="Model is not loaded"
@@ -98,29 +95,25 @@ async def predict(file: UploadFile = File(...)):
                 detail="Image must be smaller than 10 MB"
             )
 
-        image = tf.io.decode_image(
-            image_bytes,
-            channels=3,
-            expand_animations=False
-        )
-
-        image = tf.image.resize(
-            image,
+        image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+        image = image.resize(
             (224, 224),
-            antialias=True
+            Image.Resampling.BILINEAR
         )
 
-        image = tf.cast(
-            tf.round(tf.clip_by_value(image, 0, 255)),
-            tf.uint8
+        image_array = np.asarray(image, dtype=np.float32)
+        image_array = np.expand_dims(image_array, axis=0)
+
+        interpreter.set_tensor(
+            input_details[0]["index"],
+            image_array
         )
 
-        image.set_shape((224, 224, 3))
+        interpreter.invoke()
 
-        image = tf.cast(image, tf.float32)
-        image = tf.expand_dims(image, axis=0)
-
-        predictions = model.predict(image, verbose=0)[0]
+        predictions = interpreter.get_tensor(
+            output_details[0]["index"]
+        )[0]
 
         predicted_index = int(np.argmax(predictions))
 
