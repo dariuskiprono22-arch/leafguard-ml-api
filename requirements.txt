@@ -1,6 +1,7 @@
+
 fastapi
 uvicorn[standard]
 python-multipart
-tensorflow==2.21.0
 numpy
-gdown
+Pillow
+ai-edge-litert==2.4.1
